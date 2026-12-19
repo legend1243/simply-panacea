@@ -19,6 +19,7 @@ typedef struct {
 // board representation
 U8 board[64] = {0};
 piece_list piece_list_main[13] = {0};
+U8 board_shadow[64] = {0};
 int ply = 0;
 
 void init_board() {
@@ -187,6 +188,8 @@ error make_move(move *m, U8 start_square, U8 end_square) {
 
     board[end_square] = piece_move;
     board[start_square] = NX;
+
+    piece_list_main[piece_move];
 
     return OK;
 }
