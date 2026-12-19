@@ -48,6 +48,29 @@ void init_board() {
         [BK] = (piece_list){1, {60}} //
     };
     memcpy(&piece_list_main, start_list, sizeof(start_list));
+    for (int i = 1; i < 13; i++) {
+        int index = 0;
+        for (int j = 0; j < start_list[i].size; j++) {
+            board_shadow[start_list[i].squares[j]] = index++;
+        }
+    }
+}
+// assume its correct
+void piece_list_delete(piece_type p, U8 index) {
+    piece_list *temp = &piece_list_main[p];
+
+    U8 i = board_shadow[index];
+
+    U8 square = temp->squares[temp->size - 1];
+    temp->squares[i] = square;
+    board_shadow[square] = i;
+    temp->size--;
+}
+
+void piece_list_add(piece_type p, U8 square) {
+    if (!p) return;
+    piece_list_main[p].squares[piece_list_main[p].size++] = square;
+    board_shadow[square] = 0;
 }
 
 // debug helpers
@@ -167,7 +190,15 @@ typedef struct {
     piece_type piece_capture;
 } move;
 
-error make_move(move *m, U8 start_square, U8 end_square) {
+typedef struct {
+    move moves[256];
+    int size;
+} move_array;
+
+move_array all_legal_moves;
+move_array all_unchecked_moves;
+
+error init_move(move *m, U8 start_square, U8 end_square) {
     if (start_square > 63 || end_square > 63) {
         printf("MOVE OUT OF BOUNDS");
         return MoveOutOfBounds;
@@ -185,22 +216,207 @@ error make_move(move *m, U8 start_square, U8 end_square) {
 
     move mv = (move){start_square, end_square, piece_move, piece_capture};
     *m = mv;
-
-    board[end_square] = piece_move;
-    board[start_square] = NX;
-
-    piece_list_main[piece_move];
-
     return OK;
 }
 
-int main() {
-    init_board();
-    show_board(board);
-    show_single_list(WK);
+void make_move(move *m) {
+    board[m->end_square] = m->piece_move;
+    board[m->start_square] = NX;
+    piece_list_add(m->piece_move, m->end_square);
+    piece_list_delete(m->piece_move, m->start_square);
+    piece_list_delete(m->piece_capture, m->start_square);
+}
 
-    move m;
-    make_move(&m, index_to_number("E2"), index_to_number("E4"));
-    printf("\n move: %d\n", m.piece_move);
+// castling not included yet
+int king_move(move_array *mvarr, U8 index) {
+    if (board[index] != WK && board[index] != BK) return -1;
+    int side = board[index] > BP;
+    int file = index % 8;
+
+    const int king_table[8] = {
+        +7, +8, +9, //
+        -1, +1,     //
+        -9, -8, -7,
+    };
+    int possible_moves = 0;
+    for (int i = 0; i < 8; i++) {
+        int offset = king_table[i];
+        if ((offset == -1 || offset == -9 || offset == 7) && file == 0)
+            continue;
+
+        if ((offset == 1 || offset == 9 || offset == -7) && file == 7) continue;
+
+        int move_index = offset + index;
+
+        if (move_index < 0 || move_index > 63) continue;
+        if ((board[move_index] > BP) == side && board[move_index]) continue;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+
+        possible_moves++;
+    }
+    return possible_moves;
+}
+
+int knight_move(move_array *mvarr, U8 index) {
+    if (board[index] != WN && board[index] != BN) return -1;
+    int side = board[index] > BP;
+    int file = index % 8;
+
+    const int knight_table[8] = {
+        +15, +17, //
+        -6,  +10, //
+        -10, +6,  //
+        -15, -17, //
+    };
+    int possible_moves = 0;
+    for (int i = 0; i < 8; i++) {
+        int offset = knight_table[i];
+        if ((offset < 0 || offset == 15) && file == 0) continue;
+        if ((offset == -6 || offset == -10) && file == 1) continue;
+        if ((offset > 0 || offset == 17) && file == 7) continue;
+        if ((offset == 6 || offset == 10) && file == 1) continue;
+        int move_index = offset + index;
+
+        if (move_index < 0 || move_index > 63) continue;
+        if ((board[move_index] > BP) == side && board[move_index]) continue;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+
+        possible_moves++;
+    }
+    return possible_moves;
+}
+
+int rook_move(move_array *mvarr, U8 index) {
+    if (board[index] != WR && board[index] != BR) return -1;
+    int side = board[index] > BP;
+
+    int possible_moves = 0;
+    for (int right = 1; right < 8; right++) {
+        int move_index = index + right;
+        if (move_index > 63) break;
+        if (move_index % 8 == 0) break;
+        if ((board[move_index] > BP) == side && board[move_index]) break;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+        possible_moves++;
+        if ((board[move_index] < BP) == side && board[move_index]) break;
+    }
+    for (int left = 1; left < 8; left++) {
+        int move_index = index - left;
+        if (move_index < 0) break;
+        if (move_index % 8 == 7) break;
+        if ((board[move_index] > BP) == side && board[move_index]) break;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+        possible_moves++;
+        if ((board[move_index] < BP) == side && board[move_index]) break;
+    }
+    for (int up = 1; up < 8; up++) {
+        int move_index = index + up * 8;
+        if (move_index > 63) break;
+        if ((board[move_index] > BP) == side && board[move_index]) break;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+        possible_moves++;
+        if ((board[move_index] < BP) == side && board[move_index]) break;
+    }
+    for (int down = 1; down < 8; down++) {
+        int move_index = index - down * 8;
+        if (move_index < 0) break;
+        if ((board[move_index] > BP) == side && board[move_index]) break;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+        possible_moves++;
+        if ((board[move_index] < BP) == side && board[move_index]) break;
+    }
+
+    return possible_moves;
+}
+
+int bishop_move(move_array *mvarr, U8 index) {
+    if (board[index] != WB && board[index] != BB) return -1;
+    int side = board[index] > BP;
+
+    int possible_moves = 0;
+    for (int top_right = 1; top_right < 8; top_right++) {
+        int move_index = index + top_right * 9;
+        if (move_index > 63) break;
+        if (move_index % 8 == 0) break;
+        if ((board[move_index] > BP) == side && board[move_index]) break;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+        possible_moves++;
+        if ((board[move_index] < BP) == side && board[move_index]) break;
+    }
+    for (int bottom_right = 1; bottom_right < 8; bottom_right++) {
+        int move_index = index + bottom_right * -7;
+        if (move_index < 0) break;
+        if (move_index % 8 == 0) break;
+        if ((board[move_index] > BP) == side && board[move_index]) break;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+        possible_moves++;
+        if ((board[move_index] < BP) == side && board[move_index]) break;
+    }
+    for (int top_left = 1; top_left < 8; top_left++) {
+        int move_index = index + top_left * 7;
+        if (move_index > 63) break;
+        if (move_index % 8 == 7) break;
+        if ((board[move_index] > BP) == side && board[move_index]) break;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+        possible_moves++;
+        if ((board[move_index] < BP) == side && board[move_index]) break;
+    }
+    for (int bottom_left = 1; bottom_left < 8; bottom_left++) {
+        int move_index = index + bottom_left * -9;
+        if (move_index < 0) break;
+        if (move_index % 8 == 7) break;
+        if ((board[move_index] > BP) == side && board[move_index]) break;
+
+        mvarr->moves[mvarr->size++] =
+            (move){index, move_index, board[index], board[move_index]};
+        possible_moves++;
+        if ((board[move_index] < BP) == side && board[move_index]) break;
+    }
+
+    return possible_moves;
+}
+
+int queen_move(move_array *mvarr, U8 index){
+    int possible_moves = 0;
+    possible_moves+=rook_move(mvarr,index);
+    possible_moves+=bishop_move(mvarr,index);
+    return possible_moves;
+}
+
+
+int main() {
+    // init_board();
+    board[index_to_number("E5")] = WB;
+    board[index_to_number("A5")] = WB;
+    show_board(board);
+    show_single_list(WB);
+
+    // move m;
+    //  make_move(&m, index_to_number("E2"), index_to_number("E4"));
+    //  init_move(&m, index_to_number("E1"), index_to_number("H4"));
+    //  make_move(&m);
+    // printf("\n move: %c\n", p_table[m.piece_move]);
+
+    printf("\nPossible bishop moves: %d\n",
+           bishop_move(&all_unchecked_moves, index_to_number("E5")));
+    printf("%d", fingers_cross());
     return 0;
 }
